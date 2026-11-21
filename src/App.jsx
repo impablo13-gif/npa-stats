@@ -5,8 +5,10 @@ import {
   Target, Footprints, Shield, Hand, ArrowLeftRight, AlertTriangle, Camera, BarChart3, Users, Check, ZoomIn,
   Home, FileSpreadsheet, ArrowRight, Trophy, Settings, Star, Dumbbell, CheckCheck, Undo2, Clock3, MapPin,
   Maximize2, Minimize2, Download, RefreshCw, WifiOff, Share2, Upload, DatabaseBackup,
+  Swords, ShieldCheck, Send, Ban, TimerReset, FileUp,
 } from "lucide-react";
 import { storage, requestPersistence } from "./storage.js";
+import { isPlaceholderRoster, mergeRoster, parseRosterFile } from "./rosterImport.js";
 import { ZONE_ACTIONS, ZONES_COARSE, ZONES_FINE, ZONE_LABELS, FINE_ROW_NAMES, toCoarseKey, isFineKey, collectZoneEvents, playersOf, filterEvents, countByZone, eventsToCsv } from "./zonas.js";
 import { selectMatches, seasonTable, playerReport, tableToCsv, seriesToCsv } from "./jugadores.js";
 import { buildPlayerReportHtml } from "./fichaHtml.js";
@@ -54,6 +56,9 @@ const defaultRoster = () =>
 const emptyStats = () => ({
   seconds: 0, goals: 0, assists: 0, fouls: 0, foulsReceived: 0, yellow: 0, red: 0,
   saves: 0, turnovers: 0, recoveries: 0, shotsOn: 0, shotsOff: 0, shotsPost: 0,
+  // Acciones de portero (se anotan al portero en pista). Claves nuevas: los
+  // partidos antiguos no las llevan y cuentan como 0.
+  gkOneVsOne: 0, gkInterceptions: 0, gkDistOk: 0, gkDistBad: 0,
 });
 const STAT_KEYS = Object.keys(emptyStats());
 
@@ -177,8 +182,19 @@ const QUICK_STAT_ACTIONS = [
   { key: "recoveries", label: "Recuperación", icon: Shield, color: T.red },
   { key: "fouls", label: "Falta cometida", icon: AlertTriangle, color: T.negative },
   { key: "foulsReceived", label: "Falta recibida", icon: Shield, color: T.red },
-  { key: "saves", label: "Parada", icon: Hand, color: T.red },
 ];
+
+// Acciones de portero: van siempre al portero que esté en pista (el de la
+// plantilla o quien juegue de portero-jugador), sin elegir jugador.
+const GK_ACTION_LABEL = { saves: "Parada", gkOneVsOne: "1x1 ganado", gkInterceptions: "Salida / corte", gkDistOk: "Saque bueno", gkDistBad: "Saque fallado" };
+const GK_KEYS = new Set(Object.keys(GK_ACTION_LABEL));
+const GK_ACTIONS = [
+  { key: "saves", icon: Hand, color: T.red },
+  { key: "gkOneVsOne", icon: Swords, color: T.red },
+  { key: "gkInterceptions", icon: ShieldCheck, color: T.red },
+  { key: "gkDistOk", icon: Send, color: T.red },
+  { key: "gkDistBad", icon: Ban, color: T.negative },
+].map((a) => ({ ...a, label: GK_ACTION_LABEL[a.key] }));
 
 // Estas cuatro llevan minuto: cada vez que se anotan (desde Acciones, la
 // tarjeta dedicada, o la ficha del jugador) queda registrado a qué marca del
@@ -318,7 +334,8 @@ const dateLabelOf = (iso) => new Date(iso).toLocaleDateString("es-ES").replace(/
 // exportaciones, porque las asistencias faltaban en este filtro.
 const hasActivity = (p) =>
   p.seconds > 0 || p.goals || p.assists || p.fouls || p.foulsReceived || p.yellow || p.red ||
-  p.saves || p.recoveries || p.turnovers || p.shotsOn || p.shotsOff || p.shotsPost;
+  p.saves || p.recoveries || p.turnovers || p.shotsOn || p.shotsOff || p.shotsPost ||
+  p.gkOneVsOne || p.gkInterceptions || p.gkDistOk || p.gkDistBad;
 
 const playerRow = (p) => ({
   Dorsal: p.number, Jugador: p.name, Posición: p.position,
@@ -327,6 +344,7 @@ const playerRow = (p) => ({
   "Tiros a puerta": p.shotsOn || 0, "Tiros fuera": p.shotsOff || 0, "Tiros al palo": p.shotsPost || 0,
   "Faltas cometidas": p.fouls || 0, "Faltas recibidas": p.foulsReceived || 0,
   Amarillas: p.yellow || 0, Rojas: p.red || 0, Paradas: p.saves || 0,
+  "1x1 ganados": p.gkOneVsOne || 0, "Salidas / cortes": p.gkInterceptions || 0, "Saques buenos": p.gkDistOk || 0, "Saques fallados": p.gkDistBad || 0,
   Recuperaciones: p.recoveries || 0, Pérdidas: p.turnovers || 0,
 });
 
@@ -1373,12 +1391,17 @@ function buildMatchReportHtml(rawMatch, teamName, rosterPlayers, teamCrest) {
     const g = rotFor(row);
     if (!g) return 0;
     let n = 0;
-    (match.goalEvents || []).filter((ev) => ev.type === "contra").forEach((ev) => {
+    (match.goalEvents || []).filter((ev) => ev.type === "against").forEach((ev) => {
       const h = g.halves.get(ev.half);
       if (!h) return;
       if (h.list.some((iv) => ev.remaining <= iv.startRemaining && ev.remaining >= iv.endRemaining)) n++;
     });
     return n;
+  };
+  // Acciones de portero anotadas (solo las que tengan algo).
+  const gkLine = (row) => {
+    const items = [["1x1 ganados", row.gkOneVsOne], ["Salidas / cortes", row.gkInterceptions], ["Saques buenos", row.gkDistOk], ["Saques fallados", row.gkDistBad]].filter(([, v]) => v > 0);
+    return items.length ? `<div style="font-size:8.5px; color:#7a808a; margin:3px 0 2px;">${items.map(([l, v]) => `${esc(l)} <b>${v}</b>`).join(" · ")}</div>` : "";
   };
   const fichaCard = (row) => {
     const g = rotFor(row);
@@ -1394,7 +1417,7 @@ function buildMatchReportHtml(rawMatch, teamName, rosterPlayers, teamCrest) {
             <div><div style="font-size:16px; font-weight:800; color:${PAL.favor};">${row.saves || 0}</div><div style="font-size:6px; color:#9aa0a6; text-transform:uppercase; font-weight:700;">Paradas</div></div>
             <div><div style="font-size:16px; font-weight:800; color:${PAL.contra};">${concededBy(row)}</div><div style="font-size:6px; color:#9aa0a6; text-transform:uppercase; font-weight:700;">Encajados</div></div>
           </div>
-        </div>` : `<div style="font-size:12.5px; font-weight:800;">#${esc(row.number)} ${esc(row.name)}</div>`;
+        </div>${gkLine(row)}` : `<div style="font-size:12.5px; font-weight:800;">#${esc(row.number)} ${esc(row.name)}</div>`;
     return `<div data-pdf-block="true" style="border:1px solid #e6e8eb; border-radius:11px; padding:11px; display:flex; gap:11px; align-items:flex-start; background:#fff; break-inside:avoid;">
         ${avatarImg(row, 42)}
         <div style="flex:1; min-width:0;">
@@ -2089,7 +2112,8 @@ export default function App() {
   const stintsRef = useRef(new Map()); // en pista ahora mismo: id -> { half, startRemaining }
   const rotationsRef = useRef([]); // espejo síncrono de `rotations`, para leerlo sin esperar al re-render
 
-  const currentRemaining = () => Math.max(0, halfLenRef.current * 60 - secondsRef.current);
+  // La prórroga dura 3 min por parte, no lo que dure una parte reglamentaria.
+  const currentRemaining = () => Math.max(0, halfMinutesFor(halfRef.current, halfLenRef.current) * 60 - secondsRef.current);
 
   const openStint = (playerId, halfNum) => {
     stintsRef.current.set(playerId, { half: halfNum, startRemaining: currentRemaining() });
@@ -2132,7 +2156,7 @@ export default function App() {
     if (whole <= 0) return;
     anchorRef.current += whole * 1000; // conserva la fracción de segundo sobrante
 
-    const total = Math.max(1, halfLenRef.current * 60);
+    const total = Math.max(1, halfMinutesFor(halfRef.current, halfLenRef.current) * 60);
     const allowed = Math.max(0, Math.min(whole, total - secondsRef.current));
 
     if (allowed > 0) {
@@ -3034,14 +3058,49 @@ export default function App() {
     saveDraftNow();
   };
 
+  // Corrección manual del reloj (± 1", 5", 10", 30" o 1'), para cuadrarlo con
+  // el marcador del pabellón. deltaRemaining > 0 sube el tiempo que se ve (le
+  // quita tiempo jugado a la parte); < 0 lo baja. Lo que cambia el tiempo de
+  // la parte cambia igual los minutos de quien está en pista: si el reloj
+  // corrió de más, ellos también sumaron de más.
+  const adjustClock = (deltaRemaining) => {
+    commitTime();
+    const total = Math.max(1, halfMinutesFor(halfRef.current, halfLenRef.current) * 60);
+    const target = Math.min(total, Math.max(0, secondsRef.current - deltaRemaining));
+    const applied = target - secondsRef.current; // + = más tiempo jugado
+    if (!applied) { showToast(deltaRemaining > 0 ? "El reloj ya está al inicio de la parte" : "El reloj ya está al final de la parte"); return; }
+    secondsRef.current = target;
+    setSeconds(target);
+    if (runningRef.current) anchorRef.current = Date.now();
+    const ids = onCourtRef.current;
+    const h = halfRef.current;
+    if (ids.length) {
+      setStatsByHalf((prev) => {
+        const halfMap = { ...(prev[h] || {}) };
+        ids.forEach((id) => {
+          const cur = halfMap[id] || emptyStats();
+          halfMap[id] = { ...cur, seconds: Math.max(0, (cur.seconds || 0) + applied) };
+        });
+        return { ...prev, [h]: halfMap };
+      });
+    }
+    // Una rotación abierta no puede empezar «después» de la marca actual.
+    const nowRemaining = Math.max(0, total - target);
+    stintsRef.current.forEach((st) => { if (st.startRemaining < nowRemaining) st.startRemaining = nowRemaining; });
+    const abs = Math.abs(applied);
+    const txt = abs >= 60 ? `${Math.floor(abs / 60)}'${abs % 60 ? ` ${abs % 60}"` : ""}` : `${abs}"`;
+    showToast(`Reloj corregido ${applied < 0 ? "+" : "−"}${txt} · quedan ${fmtClock(nowRemaining)}`);
+    saveDraftNow();
+  };
+
   const armStatAction = (key, label) => {
     setActionsPopoverOpen(false);
-    if (key === "saves") {
+    if (GK_KEYS.has(key)) {
       if (!keeperOnCourtId) { showToast("No hay portero en pista"); return; }
       const gk = players.find((p) => p.id === keeperOnCourtId);
-      bump(keeperOnCourtId, "saves", 1);
+      bump(keeperOnCourtId, key, 1);
       setLastGoalEvent(null);
-      showToast(`Parada — ${gk ? gk.name : ""}`);
+      showToast(`${GK_ACTION_LABEL[key]} — ${gk ? gk.name : ""}`);
       return;
     }
     // Pérdidas, recuperaciones y tiros piden también jugador y zona, con un
@@ -3130,6 +3189,26 @@ export default function App() {
     setTrainingStats((s) => ({ ...s, [np.id]: { seconds: 0 } }));
     persistRoster(next);
     return np;
+  };
+
+  // Importar jugadores desde un .json (Plantilla): la lista ya viene unida con
+  // la actual (rosterImport.js), aquí solo se guarda.
+  const importRoster = (list, summary) => {
+    setPlayers(list);
+    setTrainingStats((s) => { const n = { ...s }; list.forEach((p) => { if (!n[p.id]) n[p.id] = { seconds: 0 }; }); return n; });
+    persistRoster(list);
+    const ids = new Set(list.map((p) => p.id));
+    if (!matchInProgress) {
+      // Sin partido empezado, el quinteto de salida se rehace con la plantilla nueva.
+      const five = pickStartingFive(list.map((p) => p.id), list);
+      setOnCourt(five); onCourtRef.current = five;
+      openStintsForCourt(five, 1);
+      setChosenGoalkeeperId(null);
+    } else {
+      setOnCourt((prev) => prev.filter((id) => ids.has(id)));
+    }
+    setTrainingActive((prev) => prev.filter((id) => ids.has(id)));
+    showToast(`Plantilla importada · ${summary.added} nuevo${summary.added === 1 ? "" : "s"}, ${summary.updated} actualizado${summary.updated === 1 ? "" : "s"}`);
   };
 
   // Quitar a alguien de la plantilla pide confirmacion: en el partido en curso
@@ -3561,6 +3640,7 @@ export default function App() {
                   </button>
                 );
               })}
+              {view === "partido" && <ClockAdjust onAdjust={adjustClock} />}
               {view === "partido" && (
                 <button onClick={armRivalExpulsion} style={{ ...ghostBtn, borderColor: T.negative, color: T.negative }}><AlertTriangle size={13} /> Expulsión rival</button>
               )}
@@ -3714,7 +3794,7 @@ export default function App() {
         {updateReady && (view === "plantilla" || view === "historial") && <UpdateBanner onApply={applyUpdate} />}
 
         {view === "plantilla" && (
-          <RosterEditor players={players} onAdd={addPlayer} onRemove={askRemovePlayer} onSave={savePlayerEdit} onNewFile={handleNewFile} onReframe={handleReframe} />
+          <RosterEditor players={players} onImport={importRoster} replaceLocked={matchInProgress} onAdd={addPlayer} onRemove={askRemovePlayer} onSave={savePlayerEdit} onNewFile={handleNewFile} onReframe={handleReframe} />
         )}
 
         {view === "entrenamiento" && (
@@ -3764,7 +3844,7 @@ export default function App() {
       {cropTarget && <PhotoCropEditor src={cropTarget.src} onCancel={() => setCropTarget(null)} onSave={handleCropSave} />}
 
       {actionsPopoverOpen && (
-        <ActionsPopover onPick={armStatAction} onClose={() => setActionsPopoverOpen(false)} />
+        <ActionsPopover onPick={armStatAction} onClose={() => setActionsPopoverOpen(false)} keeperName={(players.find((p) => p.id === keeperOnCourtId) || {}).name} />
       )}
 
       {cardsPopoverOpen && (
@@ -4281,7 +4361,7 @@ function QuickActionButton({ icon: Icon, label, onClick, accent, disabled, compa
   );
 }
 
-function ActionsPopover({ onPick, onClose }) {
+function ActionsPopover({ onPick, onClose, keeperName }) {
   return (
     <div style={overlayStyle} onClick={onClose}>
       <div style={{ ...modalCard, maxWidth: 360 }} onClick={(e) => e.stopPropagation()} className="fadein">
@@ -4299,8 +4379,50 @@ function ActionsPopover({ onPick, onClose }) {
             );
           })}
         </div>
+        <div style={{ fontSize: 11, fontWeight: 700, color: T.dim, textTransform: "uppercase", letterSpacing: 0.5, margin: "14px 0 8px" }}>
+          Portero{keeperName ? ` · ${keeperName}` : " · no hay portero en pista"}
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+          {GK_ACTIONS.map((a) => {
+            const Icon = a.icon;
+            return (
+              <button key={a.key} disabled={!keeperName} onClick={() => onPick(a.key, a.label)} style={{ display: "flex", alignItems: "center", gap: 8, background: T.surface2, border: `1px solid ${T.line}`, borderRadius: 10, padding: "10px 12px", cursor: keeperName ? "pointer" : "not-allowed", opacity: keeperName ? 1 : 0.45, color: T.text, textAlign: "left" }}>
+                <Icon size={16} color={a.color} /><span style={{ fontSize: 13 }}>{a.label}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
     </div>
+  );
+}
+
+/* Corrección del reloj: se abre con un botón para no tocarlo sin querer.
+ * Cada botón sube (+) o baja (−) el tiempo que se ve en el reloj. */
+const CLOCK_STEPS = [[1, "0:01"], [5, "0:05"], [10, "0:10"], [30, "0:30"], [60, "1:00"]];
+function ClockAdjust({ onAdjust }) {
+  const [open, setOpen] = useState(false);
+  const step = { ...ghostBtn, minHeight: 40, minWidth: 52, justifyContent: "center", padding: "6px 8px", fontVariantNumeric: "tabular-nums", fontWeight: 700 };
+  return (
+    <>
+      <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} title="Corregir el reloj para cuadrarlo con el del pabellón" style={{ ...ghostBtn, ...(open ? { borderColor: T.red, color: T.red } : {}) }}>
+        <TimerReset size={13} aria-hidden="true" /> Corregir reloj
+      </button>
+      {open && (
+        <div role="group" aria-label="Corregir el reloj" style={{ flexBasis: "100%", display: "flex", flexDirection: "column", gap: 6, background: T.surface2, border: `1px solid ${T.line}`, borderRadius: 12, padding: 8 }}>
+          {[[-1, "Bajar", Minus, T.negative], [1, "Subir", Plus, T.red]].map(([sign, label, Icon, color]) => (
+            <div key={sign} style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 11, color: T.dim, width: 40 }}>{label}</span>
+              {CLOCK_STEPS.map(([secs, txt]) => (
+                <button key={secs} type="button" onClick={() => onAdjust(sign * secs)} aria-label={`${label} el reloj ${txt}`} style={{ ...step, color }}>
+                  <Icon size={11} aria-hidden="true" />{txt}
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -4648,7 +4770,7 @@ function GoalkeeperSwapModal({ outgoing, benchPlayers, stats, onPick, onClose })
 function StatsTable({ players, statsMap }) {
   const rows = players.filter((p) => {
     const s = statsMap[p.id];
-    return s && (s.seconds > 0 || s.goals || s.assists || s.shotsOn || s.shotsOff || s.shotsPost || s.turnovers || s.recoveries || s.fouls || s.foulsReceived || s.yellow || s.red || s.saves);
+    return s && (s.seconds > 0 || s.goals || s.assists || s.shotsOn || s.shotsOff || s.shotsPost || s.turnovers || s.recoveries || s.fouls || s.foulsReceived || s.yellow || s.red || s.saves || s.gkOneVsOne || s.gkInterceptions || s.gkDistOk || s.gkDistBad);
   });
   if (!rows.length) {
     return <div style={{ padding: "10px 4px", color: T.dim, fontSize: 12 }}>Sin actividad registrada en esta parte.</div>;
@@ -5526,7 +5648,9 @@ function StatDrawer({ player, stats, canSave, onClose, onBump }) {
           ))}
           {/* Paradas: solo para quien puede pararlas — el portero de plantilla,
               o quien esté ahora mismo jugando de portero-jugador. */}
-          {canSave && <StatButton def={{ key: "saves", label: "Parada", icon: Hand, color: T.red }} value={stats.saves || 0} onInc={() => onBump("saves", 1)} onDec={() => onBump("saves", -1)} />}
+          {canSave && GK_ACTIONS.map((d) => (
+            <StatButton key={d.key} def={d} value={stats[d.key] || 0} onInc={() => onBump(d.key, 1)} onDec={() => onBump(d.key, -1)} />
+          ))}
         </div>
       </div>
     </div>
@@ -5547,14 +5671,99 @@ function StatButton({ def, value, onInc, onDec }) {
   );
 }
 
-function RosterEditor({ players, onAdd, onRemove, onSave, onNewFile, onReframe }) {
+/* Importar jugadores desde un .json (copia de NPA Stats o de Quinteto, copia del
+ * planificador o lista de jugadores). Antes de tocar nada enseña qué trae el
+ * archivo y cómo quedaría la plantilla. La lógica vive en rosterImport.js. */
+function RosterImport({ roster, onApply, replaceLocked }) {
+  const inputRef = useRef(null);
+  const [state, setState] = useState(null); // { fileName, groups, group, mode } | { error }
+  const placeholder = isPlaceholderRoster(roster);
+
+  const onFile = async (file) => {
+    if (!file) return;
+    let data = null;
+    try { data = JSON.parse(await file.text()); } catch (e) { setState({ error: "El archivo no es un JSON válido." }); return; }
+    const { groups } = parseRosterFile(data);
+    if (!groups.length) { setState({ error: "No he encontrado jugadores en ese archivo (hace falta al menos un nombre por jugador)." }); return; }
+    setState({ fileName: file.name, groups, group: 0, mode: placeholder && !replaceLocked ? "replace" : "merge" });
+  };
+
+  const close = () => { setState(null); if (inputRef.current) inputRef.current.value = ""; };
+  const g = state && state.groups ? state.groups[state.group] : null;
+  const preview = g ? mergeRoster(roster, g.players, state.mode) : null;
+
+  return (
+    <>
+      <button onClick={() => inputRef.current && inputRef.current.click()} style={ghostBtn}><FileUp size={14} /> Importar (.json)</button>
+      <input ref={inputRef} type="file" accept="application/json,.json" style={{ display: "none" }} onChange={(e) => onFile(e.target.files && e.target.files[0])} />
+      {state && (
+        <div style={overlayStyle} onClick={close}>
+          <div style={{ ...modalCard, maxWidth: 480, maxHeight: "86vh", overflowY: "auto" }} onClick={(e) => e.stopPropagation()} className="fadein">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <div className="oswald" style={{ fontSize: 18, fontWeight: 600 }}>Importar jugadores</div>
+              <button type="button" onClick={close} style={iconBtnSm} aria-label="Cerrar"><X size={16} /></button>
+            </div>
+            {state.error ? (
+              <div role="alert" style={{ fontSize: 13, color: T.negative, marginBottom: 12 }}>{state.error}</div>
+            ) : (
+              <>
+                <div style={{ fontSize: 12, color: T.dim, marginBottom: 10 }}>{state.fileName}</div>
+                {state.groups.length > 1 && (
+                  <label style={{ display: "block", marginBottom: 12 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: T.dim, textTransform: "uppercase", letterSpacing: 0.4 }}>El archivo trae varias plantillas</span>
+                    <select value={state.group} onChange={(e) => setState({ ...state, group: Number(e.target.value) })} style={{ display: "block", width: "100%", marginTop: 4, background: T.surface2, border: `1px solid ${T.line}`, borderRadius: 8, color: T.text, padding: "8px 10px", minHeight: 40 }}>
+                      {state.groups.map((gr, i) => <option key={i} value={i}>{gr.label} ({gr.players.length})</option>)}
+                    </select>
+                  </label>
+                )}
+                <div style={{ border: `1px solid ${T.line}`, borderRadius: 10, maxHeight: 200, overflowY: "auto", marginBottom: 12 }}>
+                  {g.players.map((p, i) => (
+                    <div key={i} style={{ display: "flex", gap: 10, padding: "6px 10px", borderTop: i ? `1px solid ${T.line}` : "none", fontSize: 13 }}>
+                      <span style={{ width: 28, color: T.red, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{p.number ?? "—"}</span>
+                      <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
+                      <span style={{ color: T.dim, fontSize: 12 }}>{p.position ? POS_LABEL[p.position] : "sin posición"}{p.photo ? " · foto" : ""}</span>
+                    </div>
+                  ))}
+                </div>
+                <div role="radiogroup" aria-label="Cómo entran los jugadores" style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 12 }}>
+                  {[
+                    ["merge", "Añadir y actualizar", "Los nuevos se añaden; a los que ya están (mismo nombre) se les actualiza dorsal, posición y foto. No se borra a nadie."],
+                    ["replace", "Sustituir la plantilla", replaceLocked ? "No disponible con un partido en curso." : "La plantilla pasa a ser la del archivo. Quien ya estaba conserva su historial; los que no vienen en el archivo salen de la plantilla (sus partidos guardados no cambian)."],
+                  ].map(([value, label, hint]) => (
+                    <label key={value} style={{ display: "flex", gap: 10, alignItems: "flex-start", cursor: value === "replace" && replaceLocked ? "not-allowed" : "pointer", opacity: value === "replace" && replaceLocked ? 0.5 : 1 }}>
+                      <input type="radio" name="roster-mode" value={value} checked={state.mode === value} disabled={value === "replace" && replaceLocked} onChange={() => setState({ ...state, mode: value })} style={{ marginTop: 3, accentColor: T.red }} />
+                      <span><span style={{ fontSize: 13, fontWeight: 600 }}>{label}</span><span style={{ display: "block", fontSize: 11.5, color: T.dim, lineHeight: 1.45 }}>{hint}</span></span>
+                    </label>
+                  ))}
+                </div>
+                <div role="status" style={{ fontSize: 12.5, marginBottom: 14 }}>
+                  Quedarán <b>{preview.roster.length}</b> jugadores: {preview.added} nuevo{preview.added === 1 ? "" : "s"}, {preview.updated} actualizado{preview.updated === 1 ? "" : "s"}{preview.removed ? `, ${preview.removed} fuera de la plantilla` : ""}.
+                  {placeholder && state.mode === "merge" && <span style={{ display: "block", color: T.dim, fontSize: 11.5, marginTop: 4 }}>Tu plantilla actual son los jugadores de ejemplo («Jugador 1…»): si eliges añadir, se quedan.</span>}
+                </div>
+              </>
+            )}
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button onClick={close} style={ghostBtn}>Cancelar</button>
+              {!state.error && <button onClick={() => { onApply(preview.roster, preview); close(); }} style={{ ...ghostBtn, background: T.red, borderColor: T.red, color: "#fff", fontWeight: 700 }}>Importar</button>}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function RosterEditor({ players, onImport, replaceLocked, onAdd, onRemove, onSave, onNewFile, onReframe }) {
   return (
     <div className="fadein">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, letterSpacing: 0.5, color: T.text, textTransform: "uppercase" }}>
           <Shirt size={14} /> Plantilla · {players.length}
         </div>
-        <button onClick={onAdd} style={{ ...ghostBtn, borderColor: T.red, color: T.red }}><Plus size={14} /> Añadir jugador</button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+          {onImport && <RosterImport roster={players} onApply={onImport} replaceLocked={replaceLocked} />}
+          <button onClick={onAdd} style={{ ...ghostBtn, borderColor: T.red, color: T.red }}><Plus size={14} /> Añadir jugador</button>
+        </div>
       </div>
       <div style={{ fontSize: 12, color: T.dim, marginBottom: 12 }}>Toca la foto para moverla y encuadrarla, la cámara para elegir otra, o la X para quitarla.</div>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>

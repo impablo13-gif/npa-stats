@@ -129,3 +129,17 @@ test("CSV de un jugador: una fila por partido", () => {
   assert.ok(lines[1].includes('"2026-10-01"'));
   assert.ok(lines[1].includes('"si"'));
 });
+
+test("acciones de portero: se suman por jugador y salen en los CSV", () => {
+  const gk = { date: "2026-10-15T18:00:00.000Z", rivalName: "Ourense", teamGoals: 1, rivalScore: 0, players: [{ id: "g", name: "Gus", number: 1, position: "POR", isGK: true, ...stats({ seconds: 1200, saves: 5, gkOneVsOne: 2, gkInterceptions: 3, gkDistOk: 8, gkDistBad: 1 }) }], convocados: [{ id: "g", name: "Gus", number: 1 }], goalEvents: [] };
+  const gk2 = { ...gk, date: "2026-10-22T18:00:00.000Z", players: [{ id: "g", name: "Gus", number: 1, position: "POR", isGK: true, ...stats({ seconds: 600, gkOneVsOne: 1, gkDistOk: 2 }) }] };
+  const table = seasonTable([gk, gk2]);
+  const t = table[0].total;
+  assert.deepEqual([t.gkOneVsOne, t.gkInterceptions, t.gkDistOk, t.gkDistBad], [3, 3, 10, 1]);
+  const csv = tableToCsv(table);
+  assert.ok(csv.includes("unoxuno_ganados") && csv.includes("saques_fallados"));
+  const rep = playerReport([gk, gk2], table[0].key);
+  assert.equal(rep.series.length, 2);
+  assert.equal(rep.series[0].gkDistOk, 8);
+  assert.ok(seriesToCsv(rep).includes("salidas_cortes"));
+});
