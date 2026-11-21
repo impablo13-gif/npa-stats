@@ -297,8 +297,31 @@ Con menos de 15 registros avisa de que es solo orientación.
   anotan con parte y minuto (se ven en la ficha del partido). Cada equipo tiene
   uno por parte: el botón queda como «usado» y no deja pedir otro (si te
   equivocas, «Deshacer» lo libera). En la prórroga no se limita.
+- **Acciones de portero** (Acciones › Portero): parada, 1x1 ganado, salida/corte,
+  saque bueno y saque fallado. Van siempre al portero que esté en pista (el de la
+  plantilla o quien juegue de portero-jugador), sin elegir jugador. Salen en la
+  ficha, el Excel, los CSV y el informe; los partidos antiguos cuentan como 0.
+- **Corregir reloj**: sube o baja el reloj 0:01, 0:05, 0:10, 0:30 o 1:00 para
+  cuadrarlo con el del pabellón. Los minutos de quien está en pista se ajustan
+  igual (si el reloj corrió de más, ellos también sumaron de más).
+- Al **finalizar**, el aviso lista cosas a revisar (marcador distinto de los goles
+  anotados, goles sin fase, autor o asistente que no estaba en pista, convocados
+  que no jugaron). Solo avisa: se puede guardar igualmente.
 - En pantallas de móvil (menos de 600 px) la pantalla de partido se compacta:
   cabecera más baja, jugadores en 2 columnas y barra inferior en una fila.
+
+### Importar jugadores y CSV de eventos
+
+- **Plantilla › Importar (.json)**: lee una copia de NPA Stats o de Quinteto, una
+  copia del planificador o una lista de jugadores (nombre, dorsal, posición, foto).
+  Antes de tocar nada enseña qué trae el archivo y cómo quedaría la plantilla:
+  *Añadir y actualizar* (a quien ya está, mismo nombre, se le actualiza dorsal,
+  posición y foto; nadie se borra) o *Sustituir* (no disponible con un partido en
+  curso; quien ya estaba conserva su historial). Lógica en `src/rosterImport.js`.
+- **Historial › partido › CSV eventos**: cada gol, falta, acción, cambio y tiempo
+  muerto en orden de juego, con el reloj y el **segundo de partido** (suma las
+  partes) para hacer cortes de vídeo. Separador «;» y BOM para Excel. Lógica en
+  `src/csvPartido.js`.
 
 ### Análisis de temporada y memoria
 

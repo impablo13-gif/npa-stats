@@ -9,6 +9,8 @@ import {
 } from "lucide-react";
 import { storage, requestPersistence } from "./storage.js";
 import { isPlaceholderRoster, mergeRoster, parseRosterFile } from "./rosterImport.js";
+import { matchEventsCsv } from "./csvPartido.js";
+import { matchChecks } from "./checks.js";
 import { ZONE_ACTIONS, ZONES_COARSE, ZONES_FINE, ZONE_LABELS, FINE_ROW_NAMES, toCoarseKey, isFineKey, collectZoneEvents, playersOf, filterEvents, countByZone, eventsToCsv } from "./zonas.js";
 import { selectMatches, seasonTable, playerReport, tableToCsv, seriesToCsv } from "./jugadores.js";
 import { buildPlayerReportHtml } from "./fichaHtml.js";
@@ -3291,6 +3293,11 @@ export default function App() {
     setView("partido");
   };
 
+  // Avisos antes de guardar (marcador frente a goles, goles sin fase, autor fuera de pista...). Solo avisan.
+  const finishChecks = confirmEnd
+    ? matchChecks({ goalEvents, teamGoals, rivalScore, players, convocados, stats, statsByHalf, teamFouls })
+    : [];
+
   const finishMatch = async () => {
     commitTime();
     onCourtRef.current.forEach((id) => closeStint(id)); // cierra las rotaciones que seguían en pista
@@ -3568,7 +3575,7 @@ export default function App() {
               {/* score — two symmetric columns so both crests sit at the exact same height */}
               <div style={{ display: "flex", alignItems: "flex-start", gap: 14, ...(narrow ? { flex: "1 1 100%", justifyContent: "center" } : {}) }}>
                 <ScoreColumn
-                  labelNode={<div style={{ fontSize: 9, color: T.dim, height: 12, overflow: "hidden", whiteSpace: "nowrap", textAlign: "center" }}>{(activeTeam.name || "").split(" ")[0] || "Equipo"}</div>}
+                  labelNode={<div style={{ fontSize: 9, color: T.dim, height: 12, overflow: "hidden", whiteSpace: "nowrap", textAlign: "center", textOverflow: "ellipsis" }}>{activeTeam.name || "Equipo"}</div>}
                   crest={<CrestAvatar crest={activeTeam.crest} size={32} onPick={(f) => handleTeamCrestFile(activeTeamId, f)} onReframe={() => handleTeamCrestReframe(activeTeamId, activeTeam.crest)} onRemove={() => handleTeamCrestRemove(activeTeamId)} />}
                   score={<div className="oswald" style={{ fontSize: 26, fontWeight: 700, color: T.red, textAlign: "center" }}>{teamGoals}</div>}
                 />
@@ -4069,6 +4076,13 @@ export default function App() {
           <div style={{ ...modalCard, maxWidth: 340 }} onClick={(e) => e.stopPropagation()}>
             <div className="oswald" style={{ fontSize: 18, fontWeight: 600, marginBottom: 8 }}>¿Finalizar partido?</div>
             <div style={{ fontSize: 13, color: T.dim, marginBottom: 18 }}>Se guardará el resultado y las estadísticas de cada jugador en el historial de {activeTeam.name}. El marcador y los minutos se reiniciarán.</div>
+            {finishChecks.length > 0 && (
+              <div role="status" style={{ background: T.surface2, border: `1px solid ${T.line}`, borderRadius: 10, padding: "8px 10px", marginBottom: 14, display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: T.amber, textTransform: "uppercase", letterSpacing: 0.4 }}>Conviene revisar</div>
+                {finishChecks.map((c, i) => <div key={i} style={{ fontSize: 12, color: c.level === "warn" ? T.text : T.dim, lineHeight: 1.4 }}>{c.level === "warn" ? "⚠ " : "· "}{c.text}</div>)}
+                <div style={{ fontSize: 11, color: T.dim }}>Son avisos: puedes guardar igualmente.</div>
+              </div>
+            )}
             <div style={{ display: "flex", gap: 8 }}>
               <button onClick={() => setConfirmEnd(false)} style={{ ...ghostBtn, flex: 1, justifyContent: "center" }}>Cancelar</button>
               <button onClick={finishMatch} style={{ ...bigBtn, flex: 1, justifyContent: "center", background: T.red, color: "#0A0A0A" }}>Guardar y finalizar</button>
@@ -4302,7 +4316,7 @@ function DraftRecoveryModal({ drafts, teamName, onResumeMatch, onDiscardMatch, o
           <div style={{ background: T.surface2, border: `1.5px solid ${T.red}`, borderRadius: 12, padding: 14, marginBottom: 10 }}>
             <div style={{ fontSize: 10, color: T.dim, textTransform: "uppercase", letterSpacing: 0.5 }}>Partido · guardado {when(m.savedAt)}</div>
             <div className="oswald" style={{ fontSize: 17, fontWeight: 600, margin: "4px 0 2px" }}>
-              {(teamName || "").split(" ")[0]} {Object.values(m.stats || {}).reduce((s, x) => s + (x.goals || 0), 0)} — {m.rivalScore || 0} {m.rivalName || ""}
+              {teamName || ""} {Object.values(m.stats || {}).reduce((s, x) => s + (x.goals || 0), 0)} — {m.rivalScore || 0} {m.rivalName || ""}
             </div>
             <div style={{ fontSize: 11, color: T.dim, marginBottom: 12 }}>
               {halfLabel(m.half)} · {fmtClock(Math.max(0, halfMinutesFor(m.half, m.halfLength || 20) * 60 - (m.seconds || 0)))} por jugar
@@ -5361,7 +5375,7 @@ function HomeView({
             {matches.slice(0, 3).map((m) => (
               <div key={m.date} onClick={onGoHistory} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: T.surface, border: `1px solid ${T.line}`, borderRadius: 12, padding: "10px 14px", cursor: "pointer", gap: 10 }}>
                 <span style={{ fontSize: 12, color: T.dim }}>{new Date(m.date).toLocaleDateString("es-ES", { day: "2-digit", month: "short" })}</span>
-                <span className="oswald" style={{ fontSize: 14, fontWeight: 600 }}>{(team.name || "").split(" ")[0]} {m.teamGoals} — {m.rivalScore} {m.rivalName}</span>
+                <span className="oswald" style={{ fontSize: 14, fontWeight: 600 }}>{team.name || ""} {m.teamGoals} — {m.rivalScore} {m.rivalName}</span>
                 <ArrowRight size={14} color={T.dim} />
               </div>
             ))}
@@ -6201,6 +6215,12 @@ const PLAYER_COLS = [
   { key: "bal", label: "+/-", title: "Goles a favor menos en contra con el jugador en pista (solo partidos con minutos)", get: (p) => (p.total.matchesPlayed ? p.total.balance : null), fmt: signedN, color: true },
 ];
 
+// Etiquetas que usa el CSV de eventos de un partido (viven aquí, no se duplican).
+const CSV_LABELS = {
+  phase: Object.fromEntries(GOAL_PHASES.map((p) => [p.key, p.label])),
+  discipline: DISCIPLINE_LABEL, zoned: ZONED_LABEL, zone: PITCH_ZONE_LABEL,
+};
+
 function downloadTextFile(content, fileName, mime) {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -6628,13 +6648,13 @@ function SavedMatchCard({ match: m, teamName, teamCrest, rosterPlayers, isOpen, 
       <div onClick={onToggle} style={{ padding: 14, display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", gap: 10 }}>
         <div>
           <div style={{ fontSize: 11, color: T.dim }}>{new Date(m.date).toLocaleDateString("es-ES", { day: "2-digit", month: "long", year: "numeric" })}</div>
-          <div className="oswald" style={{ fontSize: 16, fontWeight: 600 }}>{(teamName || "").split(" ")[0]} {m.teamGoals} — {m.rivalScore} {m.rivalName}</div>
+          <div className="oswald" style={{ fontSize: 16, fontWeight: 600 }}>{teamName || ""} {m.teamGoals} — {m.rivalScore} {m.rivalName}</div>
           {halves.length > 0 && (
             <div style={{ fontSize: 10, color: T.dim, marginTop: 2 }}>{halves.map((h) => `${halfShortLabel(h.half)} ${scoreOf(h.half)}`).join(" · ")}</div>
           )}
           {Array.isArray(m.timeouts) && m.timeouts.length > 0 && (
             <div style={{ fontSize: 10, color: T.dim, marginTop: 2 }}>
-              ⏱ T.M.: {[["for", (teamName || "Nosotros").split(" ")[0]], ["against", "Rival"]]
+              ⏱ T.M.: {[["for", teamName || "Nosotros"], ["against", "Rival"]]
                 .map(([team, label]) => `${label} ${m.timeouts.filter((t) => t.team === team).map((t) => halfShortLabel(t.half)).join(", ") || "—"}`).join(" · ")}
             </div>
           )}
@@ -6649,6 +6669,7 @@ function SavedMatchCard({ match: m, teamName, teamCrest, rosterPlayers, isOpen, 
             </div>
             <div style={{ display: "flex", gap: 6 }}>
               <button onClick={() => exportSingleMatchToExcel(m, teamName)} style={{ ...ghostBtn, fontSize: 11, padding: "5px 10px" }}><FileSpreadsheet size={12} /> Excel</button>
+              <button onClick={() => downloadTextFile(matchEventsCsv(m, CSV_LABELS), `${sanitizeFileName(teamName) || "equipo"}_${dateLabelOf(m.date)}_vs_${sanitizeFileName(m.rivalName) || "rival"}_eventos.csv`, "text/csv;charset=utf-8")} title="Cada gol, falta, acción, cambio y tiempo muerto en orden, con el segundo de partido (para cortes de vídeo)" style={{ ...ghostBtn, fontSize: 11, padding: "5px 10px" }}><FileSpreadsheet size={12} /> CSV eventos</button>
               {/* El informe (fotos, cronología, tiros, parejas en pista...) se
                   genera solo al pulsar aquí — no al finalizar el partido, para
                   no interrumpir justo entonces. Antes pide los datos de
