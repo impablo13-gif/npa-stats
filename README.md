@@ -301,6 +301,10 @@ Con menos de 15 registros avisa de que es solo orientación.
   saque bueno y saque fallado. Van siempre al portero que esté en pista (el de la
   plantilla o quien juegue de portero-jugador), sin elegir jugador. Salen en la
   ficha, el Excel, los CSV y el informe; los partidos antiguos cuentan como 0.
+- **Franja «Último»**: al marcar algo aparece encima de la barra con lo anotado y
+  los botones **Editar** (jugador y zona; en un gol, el editor de goles) y
+  **Cancelar**. Tarjetas, tiempos muertos, expulsión rival y autogol solo se
+  cancelan: se vuelven a marcar.
 - **Corregir reloj**: sube o baja el reloj 0:01, 0:05, 0:10, 0:30 o 1:00 para
   cuadrarlo con el del pabellón. Los minutos de quien está en pista se ajustan
   igual (si el reloj corrió de más, ellos también sumaron de más).

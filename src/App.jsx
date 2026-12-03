@@ -11,6 +11,7 @@ import { storage, requestPersistence } from "./storage.js";
 import { isPlaceholderRoster, mergeRoster, parseRosterFile } from "./rosterImport.js";
 import { matchEventsCsv } from "./csvPartido.js";
 import { matchChecks } from "./checks.js";
+import { describeRecord, moveStat } from "./ultimoRegistro.js";
 import { ZONE_ACTIONS, ZONES_COARSE, ZONES_FINE, ZONE_LABELS, FINE_ROW_NAMES, toCoarseKey, isFineKey, collectZoneEvents, playersOf, filterEvents, countByZone, eventsToCsv } from "./zonas.js";
 import { selectMatches, seasonTable, playerReport, tableToCsv, seriesToCsv } from "./jugadores.js";
 import { buildPlayerReportHtml } from "./fichaHtml.js";
@@ -1971,6 +1972,7 @@ export default function App() {
   const [reportMetaFor, setReportMetaFor] = useState(null); // partido guardado para el que se están pidiendo los datos del informe
   const [viewingReport, setViewingReport] = useState(null); // { html, title } del informe que se está mostrando
   const [editingGoal, setEditingGoal] = useState(null); // gol del partido en curso que se está corrigiendo
+  const [editingAction, setEditingAction] = useState(null); // acción (entrada de la pila) que se está corrigiendo
   const [editingSavedGoal, setEditingSavedGoal] = useState(null); // { match, event } de un partido ya guardado, en el Historial
   const [pendingAction, setPendingAction] = useState(null); // { key, label } | null
   const [actionsPopoverOpen, setActionsPopoverOpen] = useState(false);
@@ -2841,6 +2843,13 @@ export default function App() {
       showToast("Tiempo muerto deshecho");
       return;
     }
+    if (entry.kind === "rivalExp") {
+      setRivalShortHandedRestrictions((prev) => prev.filter((r) => r.id !== entry.id));
+      showToast("Expulsión del rival cancelada");
+      return;
+    }
+    // Sin esto la acción cancelada seguía saliendo en las zonas, el CSV y el Excel.
+    if (entry.zoneId) setZonedEvents((prev) => prev.filter((e) => e.id !== entry.zoneId));
     if (entry.discId) {
       setDisciplineEvents((prev) => prev.filter((e) => e.id !== entry.discId));
       // Una roja deshecha tambien deja de servirse: la inferioridad nace con el
@@ -2985,6 +2994,21 @@ export default function App() {
     finalizeGoalEvent({ ...goalWizard, zone: zoneKey });
   };
 
+  // «Editar» de la franja Último: corrige jugador y zona sin perder el minuto.
+  const saveActionEdit = ({ playerId, zone }) => {
+    const entry = editingAction;
+    setEditingAction(null);
+    const player = players.find((p) => p.id === playerId);
+    if (!entry || !player) return;
+    setStatsByHalf((prev) => moveStat(prev, entry.half, entry.playerId, playerId, entry.key));
+    const patch = (id) => (e) => (e.id === id ? { ...e, playerId, playerName: player.name, playerNumber: player.number, zone: zone || e.zone } : e);
+    if (entry.discId) setDisciplineEvents((prev) => prev.map(patch(entry.discId)));
+    if (entry.zoneId) setZonedEvents((prev) => prev.map(patch(entry.zoneId)));
+    setUndoStack((prev) => prev.map((e) => (e === entry ? { ...e, playerId } : e)));
+    showToast("Registro corregido");
+    saveDraftNow();
+  };
+
   // Corrige un gol ya registrado: quién marcó y de qué fase. Si cambia el
   // autor, se le resta el gol a quien tenía antes y se le suma a quien
   // corresponde ahora, en la misma parte en la que se marcó — no en la parte
@@ -3119,7 +3143,11 @@ export default function App() {
   const armRivalExpulsion = () => {
     const h = halfRef.current;
     const remainingNow = Math.max(0, halfMinutesFor(h, halfLenRef.current) * 60 - secondsRef.current);
-    setRivalShortHandedRestrictions((prev) => [...prev, { id: `rexp-${Date.now()}`, half: h, startRemaining: remainingNow }]);
+    const id = `rexp-${Date.now()}`;
+    setRivalShortHandedRestrictions((prev) => [...prev, { id, half: h, startRemaining: remainingNow }]);
+    setLastGoalEvent(null);
+    setLastEvent({ rivalExpId: id });
+    pushUndo({ kind: "rivalExp", id });
     showToast("Expulsión del rival — jugáis con superioridad 2 min o hasta marcar");
   };
   const cancelPendingAction = () => setPendingAction(null);
@@ -3150,6 +3178,8 @@ export default function App() {
         key, zone: zoneKey, half, remaining: remainingNow,
       };
       setZonedEvents((prev) => [...prev, ev]);
+      // bump ya apiló la acción: se le apunta su evento de zona para poder cancelarlo o corregirlo.
+      setUndoStack((prev) => prev.map((e, i) => (i === prev.length - 1 ? { ...e, zoneId: ev.id } : e)));
     }
     showToast(`${label} — ${playerName} · ${PITCH_ZONE_LABEL[zoneKey]}`);
     setZonedActionWizard(null);
@@ -4062,6 +4092,36 @@ export default function App() {
           onUndo={undoLast}
           onFinish={() => setConfirmEnd(true)}
           compact={narrow}
+          last={(() => {
+            // Solo justo después de marcar: al cancelar, editar o cerrar desaparece.
+            if (!lastEvent && !lastGoalEvent) return null;
+            const entry = undoStack[undoStack.length - 1];
+            const info = describeRecord(entry, {
+              goalEvents, disciplineEvents, zonedEvents, timeouts, players,
+              actionLabels: { ...ZONED_LABEL, ...DISCIPLINE_LABEL, ...GK_ACTION_LABEL }, zoneLabels: PITCH_ZONE_LABEL,
+            });
+            if (!info) return null;
+            const close = () => { setLastEvent(null); setLastGoalEvent(null); };
+            return {
+              ...info,
+              onClose: close,
+              onCancel: undoLast,
+              onEdit: () => {
+                close();
+                if (entry.kind === "goal") setEditingGoal(goalEvents.find((e) => e.id === entry.id));
+                else setEditingAction(entry);
+              },
+            };
+          })()}
+        />
+      )}
+
+      {editingAction && (
+        <ActionEditModal
+          info={describeRecord(editingAction, { disciplineEvents, zonedEvents, players, actionLabels: { ...ZONED_LABEL, ...DISCIPLINE_LABEL, ...GK_ACTION_LABEL }, zoneLabels: PITCH_ZONE_LABEL })}
+          playerId={editingAction.playerId}
+          players={sortedPlayers.filter((p) => !convocados || convocados.includes(p.id))}
+          onSave={saveActionEdit} onClose={() => setEditingAction(null)}
         />
       )}
 
@@ -4345,11 +4405,51 @@ function DraftRecoveryModal({ drafts, teamName, onResumeMatch, onDiscardMatch, o
 }
 
 /* Bottom quick-action bar for the Partido tab: tap an action, then tap a player to record it. */
-function QuickActionBar({ hasLastEvent, onGoal, onOpenActions, onOpenCards, onOpenSummary, onUndo, onFinish, compact = false }) {
+/* Corregir jugador y zona de una acción recién marcada. */
+function ActionEditModal({ info, playerId, players, onSave, onClose }) {
+  const [player, setPlayer] = useState(playerId);
+  const [zone, setZone] = useState(info.zone || "");
+  const field = { display: "block", width: "100%", marginTop: 4, background: T.surface2, border: `1px solid ${T.line}`, borderRadius: 8, color: T.text, padding: "8px 10px", minHeight: 44, fontSize: 14 };
+  const label = { display: "block", marginBottom: 12, fontSize: 12, color: T.dim };
+  return (
+    <div style={overlayStyle} onClick={onClose}>
+      <div style={{ ...modalCard, maxWidth: 360 }} onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Editar registro">
+        <div className="oswald" style={{ fontSize: 18, fontWeight: 600, marginBottom: 4 }}>Editar registro</div>
+        <div style={{ fontSize: 12, color: T.dim, marginBottom: 14 }}>{info.text}</div>
+        <label style={label}>Jugador
+          <select value={player} onChange={(e) => setPlayer(e.target.value)} style={field}>
+            {players.map((p) => <option key={p.id} value={p.id}>{p.number} · {p.name}</option>)}
+          </select>
+        </label>
+        {info.zone && (
+          <label style={label}>Zona
+            <select value={zone} onChange={(e) => setZone(e.target.value)} style={field}>
+              {PITCH_ZONES_FINE.map((z) => <option key={z.key} value={z.key}>{PITCH_ZONE_LABEL[z.key]}</option>)}
+            </select>
+          </label>
+        )}
+        <div style={{ display: "flex", gap: 8 }}>
+          <button onClick={onClose} style={{ ...ghostBtn, flex: 1, justifyContent: "center" }}>Cerrar</button>
+          <button onClick={() => onSave({ playerId: player, zone })} style={{ ...ghostBtn, flex: 1, justifyContent: "center", background: T.red, borderColor: T.red, color: "#fff", fontWeight: 700 }}>Guardar</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function QuickActionBar({ hasLastEvent, onGoal, onOpenActions, onOpenCards, onOpenSummary, onUndo, onFinish, last = null, compact = false }) {
   // En movil los 6 controles caben en UNA fila (antes saltaban a dos y la barra
   // fija se comia ~175 px de una pantalla de 844).
   return (
     <div style={{ position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 80, background: T.surface, borderTop: `1px solid ${T.line}`, padding: `${compact ? 6 : 10}px ${compact ? 8 : 14}px calc(${compact ? 6 : 10}px + env(safe-area-inset-bottom, 0px))`, boxShadow: "0 -8px 24px rgba(0,0,0,0.35)" }}>
+      {last && (
+        <div role="status" style={{ display: "flex", alignItems: "center", gap: 8, maxWidth: 700, margin: "0 auto 8px", background: T.surface2, border: `1px solid ${T.line}`, borderRadius: 10, padding: "4px 4px 4px 12px" }}>
+          <div style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 600, lineHeight: 1.3 }}>✓ {last.text}</div>
+          {last.editable && <button onClick={last.onEdit} style={{ ...ghostBtn, minHeight: 40, flexShrink: 0 }}>Editar</button>}
+          <button onClick={last.onCancel} style={{ ...ghostBtn, minHeight: 40, flexShrink: 0, borderColor: T.red, color: T.red, fontWeight: 700 }}>Cancelar</button>
+          <button onClick={last.onClose} aria-label="Cerrar aviso" style={{ ...iconBtnSm, flexShrink: 0 }}><X size={14} /></button>
+        </div>
+      )}
       <div style={{ display: "flex", alignItems: "center", justifyContent: compact ? "space-between" : "center", gap: compact ? 2 : 20, maxWidth: 700, margin: "0 auto", flexWrap: compact ? "nowrap" : "wrap" }}>
         <QuickActionButton compact={compact} icon={() => <span style={{ fontSize: 20 }}>⚽</span>} label="Gol" onClick={onGoal} accent={T.red} />
         <QuickActionButton compact={compact} icon={ClipboardList} label="Resumen" onClick={onOpenSummary} />
