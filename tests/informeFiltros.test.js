@@ -1,0 +1,75 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { filtrarPartido, filasJugadores, partesDe } from "../src/informeFiltros.js";
+import { resumenPartes } from "../src/resumenPartes.js";
+
+// Calculado a mano. a: 1ª 600 s, 2 goles, 1 pérdida · 2ª 1200 s, 1 gol, 3 pérdidas. b: 1ª 600 s, 4 recuperaciones.
+const match = {
+  halves: [
+    { half: 1, players: [{ id: "a", name: "A", number: 1, seconds: 600, goals: 2, turnovers: 1 }, { id: "b", name: "B", number: 2, seconds: 600, recoveries: 4 }] },
+    { half: 2, players: [{ id: "a", name: "A", number: 1, seconds: 1200, goals: 1, turnovers: 3 }] },
+  ],
+  players: [{ id: "a", name: "A", number: 1, seconds: 1800, goals: 3, turnovers: 4 }, { id: "b", name: "B", number: 2, seconds: 600, recoveries: 4 }],
+  goalEvents: [
+    { type: "for", half: 1, authorId: "a", onCourt: [{ id: "a" }, { id: "b" }] }, { type: "for", half: 1, authorId: "a", onCourt: [{ id: "a" }, { id: "b" }] },
+    { type: "for", half: 2, authorId: "a", onCourt: [{ id: "a" }] }, { type: "against", half: 2, onCourt: [{ id: "a" }] },
+  ],
+  teamFouls: { 1: 2, 2: 3 },
+};
+const row = (r, k) => r.rows.find((x) => x.key === k);
+
+test("sin filtros el total no cambia y no genera avisos", () => {
+  const r = resumenPartes(filtrarPartido(match));
+  assert.equal(row(r, "goals").total, 3);
+  assert.deepEqual(r.checks, []);
+});
+
+test("filtro de parte: solo esa parte, y el total filtrado la suma", () => {
+  const f = filtrarPartido(match, { half: 2 });
+  assert.deepEqual(partesDe(f), [2]);
+  assert.equal(f.players.find((p) => p.id === "a").turnovers, 3);
+  assert.equal(f.players.find((p) => p.id === "b"), undefined);
+  assert.equal(f.goalEvents.length, 2);
+  assert.deepEqual(f.teamFouls, { 2: 3 });
+  assert.deepEqual(resumenPartes(f).checks, []);
+});
+
+test("filtro de jugador: sus cifras y los goles donde participó", () => {
+  const f = filtrarPartido(match, { playerId: "b" });
+  const r = resumenPartes(f);
+  assert.equal(row(r, "recoveries").total, 4);
+  assert.equal(row(r, "goals"), undefined);
+  assert.equal(f.goalEvents.length, 2); // solo estaba en pista en los 2 goles de la 1ª
+  assert.equal(f.teamFouls, undefined); // las faltas de equipo no son suyas
+  assert.deepEqual(r.checks, []);
+});
+
+test("tasa por 40': a = 3 goles en 1800 s = 4 por 40', b = 4 rec en 600 s = 16", () => {
+  const rows = filasJugadores(match);
+  assert.equal(rows[0].name, "A");
+  assert.equal(rows[0].por40.goals, 4);
+  assert.equal(rows.find((x) => x.id === "b").por40.recoveries, 16);
+});
+
+test("pocos minutos: no se inventa tasa", () => {
+  const rows = filasJugadores({ halves: [{ half: 1, players: [{ id: "c", name: "C", seconds: 120, goals: 1 }] }], players: [] });
+  assert.equal(rows[0].por40, null);
+});
+
+test("partido antiguo sin partes: filtra el total sin romperse", () => {
+  const old = { players: [{ id: "a", goals: 2, seconds: 900 }, { id: "b", goals: 1, seconds: 900 }], goalEvents: [] };
+  assert.equal(filtrarPartido(old, { playerId: "a" }).players.length, 1);
+  assert.equal(filtrarPartido(old, { half: 1 }).halves, undefined);
+});
+
+test("partido antiguo: fila sin id y goles con id se cruzan por nombre", () => {
+  const m = {
+    halves: [{ half: 2, players: [{ name: "Jugador 3", number: 3, seconds: 480, goals: 1 }] }],
+    players: [{ name: "Jugador 3", number: 3, seconds: 480, goals: 1 }],
+    goalEvents: [
+      { type: "for", half: 2, authorId: "p3", authorName: "Jugador 3", onCourt: [{ id: "p3", name: "Jugador 3" }] },
+      { type: "against", half: 2, onCourt: [{ id: "p9", name: "Jugador 9" }] },
+    ],
+  };
+  assert.equal(filtrarPartido(m, { playerId: "Jugador 3" }).goalEvents.length, 1);
+});

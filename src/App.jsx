@@ -16,6 +16,8 @@ import { ZONE_ACTIONS, ZONES_COARSE, ZONES_FINE, ZONE_LABELS, FINE_ROW_NAMES, to
 import { selectMatches, seasonTable, playerReport, tableToCsv, seriesToCsv } from "./jugadores.js";
 import { buildPlayerReportHtml } from "./fichaHtml.js";
 import { buildBalanceBody } from "./balanceHtml.js";
+import { resumenPartesHtml, resumenPartes, resumenPartesRows, diff21, halfName } from "./resumenPartes.js";
+import { filtrarPartido, filasJugadores, partesDe, PLAYER_COLS as INFORME_COLS } from "./informeFiltros.js";
 import { seasonSummary, goalsByMinute, quintetBalance, goalsByPhase, BUCKET_OPTIONS } from "./analisis.js";
 import { buildSeasonReportHtml } from "./memoriaHtml.js";
 import { buildBackup, summarizeBackup, fmtBytes, backupFileName, shareOrDownload, readBackupFile, applyBackup } from "./backup.js";
@@ -662,6 +664,7 @@ async function exportGlobalReportToExcel(matches, teamName) {
       ["Equipo", teamName || ""], ["Rival", m.rivalName || ""],
       ["Goles equipo", m.teamGoals], ["Goles rival", m.rivalScore], ["1ª parte", `${h1.favor}-${h1.contra}`], ["2ª parte", `${h2.favor}-${h2.contra}`],
       ["Duración parte (min)", m.halfLength], [],
+      ...sectionRows("RESUMEN POR PARTES Y TOTAL", resumenPartesRows(m)),
       ...sectionRows("JUGADORES (TOTAL PARTIDO)", (m.players || []).filter(hasActivity).map(playerRow)),
       ...sectionRows("JUGADORES POR PARTE", halvesOf(m).flatMap((h) => (h.players || []).filter(hasActivity).map((p) => ({ Parte: h.half, ...playerRow(p) })))),
       ...sectionRows("GOLES", goalRowsOf(m)),
@@ -697,6 +700,9 @@ async function exportSingleMatchToExcel(match, teamName) {
     "Duración parte (min)": match.halfLength,
   }];
   addSheet(XLSX, wb, summary, "Resumen");
+
+  const porPartes = resumenPartesRows(match);
+  if (porPartes.length) addSheet(XLSX, wb, porPartes, "Por partes y total");
 
   addSheet(XLSX, wb, match.players.filter(hasActivity).map(playerRow), "Total partido");
 
@@ -1549,6 +1555,7 @@ function buildMatchReportHtml(rawMatch, teamName, rosterPlayers, teamCrest) {
   return `
     <div style="font-family: Arial, Helvetica, sans-serif; color:#15181c; padding:24px; max-width:900px; margin:0 auto; background:#fff;">
       ${headerHtml}
+      ${resumenPartesHtml(match)}
       ${sectionTitle("⏱", "Minutos y rotaciones")}
       ${minutesHtml}
       ${minutesRankingHtml}
@@ -1699,8 +1706,79 @@ function downloadMatchDataJson(match, teamName, fileName) {
 // en la tablet), y "Exportar a PDF" descarga el archivo directamente --
 // separado a propósito, porque en varias tablets el diálogo de impresión
 // no deja guardar como PDF de forma sencilla.
+/* Informe interactivo: los mismos datos del informe, con filtros de parte y
+   jugador. Todo el cálculo está en informeFiltros.js / resumenPartes.js; aquí
+   solo se pinta. El PDF/impresión siguen siendo el informe estático. */
+function InformeInteractivo({ match }) {
+  const [half, setHalf] = useState("all");
+  const [playerId, setPlayerId] = useState(null);
+  const [por40, setPor40] = useState(false);
+  const partes = partesDe(match);
+  const filtrado = useMemo(() => filtrarPartido(match, { half, playerId }), [match, half, playerId]);
+  const filas = useMemo(() => filasJugadores(match, half), [match, half]);
+  const sel = playerId === null ? null : filas.find((f) => f.key === playerId);
+  const chip = (activo) => ({ border: "1px solid " + (activo ? "#C0202E" : "#cfd3d8"), background: activo ? "#C0202E" : "#fff", color: activo ? "#fff" : "#15181c", borderRadius: 999, padding: "6px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer" });
+  const th = { padding: "6px 6px", fontSize: 10, textAlign: "right", background: "#15181c", color: "#fff", position: "sticky", top: 0 };
+  const td = { padding: "5px 6px", fontSize: 12, textAlign: "right", borderBottom: "1px solid #e3e5e8" };
+  const hayFiltro = half !== "all" || playerId !== null;
+  const goles = filtrado.goalEvents || [];
+  return (
+    <div style={{ fontFamily: "Arial, Helvetica, sans-serif", color: "#15181c", padding: 16, maxWidth: 900, margin: "0 auto", background: "#fff" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginBottom: 10 }}>
+        <span style={{ fontSize: 11, fontWeight: 800, color: "#6b7280", textTransform: "uppercase" }}>Periodo</span>
+        <button style={chip(half === "all")} onClick={() => setHalf("all")}>Partido completo</button>
+        {partes.map((h) => <button key={h} style={chip(half === h)} onClick={() => setHalf(h)}>{halfName(h)}</button>)}
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginBottom: 14, minHeight: 30 }}>
+        <span style={{ fontSize: 11, fontWeight: 800, color: "#6b7280", textTransform: "uppercase" }}>Filtros activos</span>
+        {!hayFiltro && <span style={{ fontSize: 12, color: "#6b7280" }}>ninguno: se ve todo el partido</span>}
+        {half !== "all" && <span style={chip(true)}>{halfName(half)}</span>}
+        {sel && <span style={chip(true)}>#{sel.number} {sel.name}</span>}
+        {hayFiltro && <button style={chip(false)} onClick={() => { setHalf("all"); setPlayerId(null); }}>Restablecer</button>}
+      </div>
+
+      <div dangerouslySetInnerHTML={{ __html: resumenPartesHtml(filtrado) }} />
+      {sel && <div style={{ fontSize: 11, color: "#6b7280", marginTop: 6 }}>Con un jugador seleccionado, los goles incluyen aquellos con él en pista o participando: es presencia, no causalidad.</div>}
+
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", margin: "26px 0 8px" }}>
+        <div style={{ fontSize: 13.5, fontWeight: 800, color: "#C0202E", textTransform: "uppercase" }}>Jugadores · toca una fila para filtrar</div>
+        <button style={chip(por40)} onClick={() => setPor40((v) => !v)}>{por40 ? "Por 40'" : "Totales"}</button>
+      </div>
+      {por40 && <div style={{ fontSize: 11, color: "#6b7280", marginBottom: 6 }}>Tasa por 40' de juego. No se calcula con menos de 5' jugados.</div>}
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <thead><tr>
+            <th style={{ ...th, textAlign: "left" }}>Jugador</th><th style={th}>Min</th>
+            {INFORME_COLS.map(([k, l]) => <th key={k} style={th}>{l}</th>)}
+          </tr></thead>
+          <tbody>
+            {filas.map((f) => (
+              <tr key={f.key} onClick={() => setPlayerId(playerId === f.key ? null : f.key)}
+                style={{ cursor: "pointer", background: playerId === f.key ? "#fdecee" : "transparent", opacity: playerId !== null && playerId !== f.key ? 0.55 : 1 }}>
+                <td style={{ ...td, textAlign: "left", fontWeight: 700 }}>#{f.number} {f.name}</td>
+                <td style={td}>{Math.floor(f.seconds / 60)}'</td>
+                {INFORME_COLS.map(([k]) => <td key={k} style={td}>{por40 ? (f.por40 ? f.por40[k] : "—") : (f.stats[k] || 0)}</td>)}
+              </tr>
+            ))}
+            {!filas.length && <tr><td colSpan={INFORME_COLS.length + 2} style={{ ...td, textAlign: "center", color: "#6b7280" }}>Sin actividad registrada en este periodo.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      <div style={{ fontSize: 13.5, fontWeight: 800, color: "#C0202E", textTransform: "uppercase", margin: "26px 0 8px" }}>Goles ({goles.length})</div>
+      {goles.length === 0 && <div style={{ fontSize: 12, color: "#6b7280" }}>Ninguno con estos filtros.</div>}
+      {goles.map((ev, i) => (
+        <div key={ev.id || i} style={{ fontSize: 12, padding: "5px 8px", marginBottom: 4, borderRadius: 6, background: ev.type === "for" ? "#eaf7ef" : "#fdecee" }}>
+          <b>{halfName(Number(ev.half) || 1)}</b> · {fmtClock(ev.remaining !== undefined ? ev.remaining : ev.seconds)} · {ev.phase || "—"} · {ev.type === "for" ? (ev.authorName || "Autogol del rival") : "Gol del rival"}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function MatchReportView({ html, title, fileName, matchData, teamName, onExportError, onClose }) {
   const [exporting, setExporting] = useState(false);
+  const [explorando, setExplorando] = useState(false);
   const handleExportPdf = async () => {
     if (exporting) return;
     setExporting(true);
@@ -1730,6 +1808,9 @@ function MatchReportView({ html, title, fileName, matchData, teamName, onExportE
       <div className="report-toolbar" style={{ position: "sticky", top: 0, zIndex: 1, background: "#1a1a1a", color: "#fff", padding: "10px 14px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, fontFamily: "Arial, Helvetica, sans-serif" }}>
         <span style={{ fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</span>
         <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+          {matchData && (
+            <button onClick={() => setExplorando((v) => !v)} style={{ background: explorando ? "#fff" : "transparent", color: explorando ? "#15181c" : "#fff", border: "1px solid rgba(255,255,255,0.35)", borderRadius: 6, padding: "8px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>{explorando ? "Ver informe" : "Explorar datos"}</button>
+          )}
           <button onClick={handleExportPdf} disabled={exporting} style={{ background: "#C0202E", color: "#fff", border: "none", borderRadius: 6, padding: "8px 12px", fontSize: 12, fontWeight: 700, cursor: exporting ? "default" : "pointer", opacity: exporting ? 0.7 : 1 }}>{exporting ? "Generando…" : "Exportar a PDF"}</button>
           {matchData && (
             <button onClick={handleDownloadJson} title="Datos en crudo del partido, para subirlos a Segundo Cerebro" style={{ background: "transparent", color: "#fff", border: "1px solid rgba(255,255,255,0.35)", borderRadius: 6, padding: "8px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Descargar datos (JSON)</button>
@@ -1738,7 +1819,7 @@ function MatchReportView({ html, title, fileName, matchData, teamName, onExportE
           <button onClick={onClose} style={{ background: "transparent", color: "#fff", border: "1px solid rgba(255,255,255,0.35)", borderRadius: 6, padding: "8px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Cerrar</button>
         </div>
       </div>
-      <div dangerouslySetInnerHTML={{ __html: html }} />
+      {explorando && matchData ? <InformeInteractivo match={matchData} /> : <div dangerouslySetInnerHTML={{ __html: html }} />}
     </div>
   );
 }
@@ -5328,6 +5409,43 @@ function RotationsSection({ rotations }) {
   );
 }
 
+/* Tabla única 1ª | 2ª | TOTAL (misma lógica que el informe: src/resumenPartes.js). */
+function ResumenPartesTable({ match }) {
+  const r = resumenPartes(match);
+  if (!r.rows.length) return null;
+  const showDiff = r.hasHalves && r.halves.includes(1) && r.halves.includes(2);
+  const fmt = (x, v) => (v === null || v === undefined ? "—" : x.pct ? `${Math.round(v)}%` : v);
+  const cell = { padding: "5px 8px", textAlign: "right", borderBottom: `1px solid ${T.line}`, fontSize: 12 };
+  const head = { ...cell, color: T.dim, fontSize: 10, fontWeight: 800, textTransform: "uppercase" };
+  return (
+    <div style={{ marginBottom: 22 }}>
+      <SectionHeading title="Por partes y total" />
+      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <thead><tr>
+          <th style={{ ...head, textAlign: "left" }}>Estadística</th>
+          {r.halves.map((h) => <th key={h} style={head}>{halfName(h)}</th>)}
+          <th style={{ ...head, color: T.red }}>Total</th>
+          {showDiff && <th style={head}>2ª − 1ª</th>}
+        </tr></thead>
+        <tbody>
+          {r.rows.map((x) => {
+            const d = diff21(x, r.hasHalves);
+            return (
+              <tr key={x.key}>
+                <td style={{ ...cell, textAlign: "left", fontStyle: x.derived ? "italic" : "normal" }}>{x.label}</td>
+                {r.halves.map((h) => <td key={h} style={cell}>{r.hasHalves ? fmt(x, x.per[h]) : "—"}</td>)}
+                <td style={{ ...cell, fontWeight: 800, fontSize: 14, color: T.text }}>{fmt(x, x.total)}</td>
+                {showDiff && <td style={{ ...cell, color: T.dim }}>{d === null ? "—" : `${d > 0 ? "+" : ""}${x.pct ? `${Math.round(d)} pp` : d}`}</td>}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {r.checks.length > 0 && <div style={{ fontSize: 11, color: T.amber, marginTop: 6 }}>⚠ Revisar: {r.checks.join(" · ")}</div>}
+    </div>
+  );
+}
+
 /* Resumen en tres bloques: 1ª parte, 2ª parte y total del partido. Cada parte
    lleva su propio marcador y sus goles, que es como se lee un partido de
    fútbol sala: casi siempre importa en qué mitad pasó cada cosa. */
@@ -5362,6 +5480,11 @@ function SummaryModal({ players, stats, statsByHalf, goalEvents, disciplineEvent
           <div className="oswald" style={{ fontSize: 17, fontWeight: 600 }}>Resumen del partido</div>
           <button onClick={onClose} style={iconBtnSm}><X size={16} /></button>
         </div>
+
+        <ResumenPartesTable match={{
+          halves: halves.map((h) => ({ half: h, players: Object.values(statsByHalf[h] || {}) })),
+          players: Object.values(stats), goalEvents,
+        }} />
 
         {halves.map((h) => {
           const goalsThisHalf = (goalEvents || []).filter((ev) => Number(ev.half) === h);
@@ -5712,7 +5835,7 @@ function PlayerCard({ player, stats, onCourt, accumulatedSeconds, stintSeconds, 
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: compact ? 6 : 10 }}>
-        <Avatar player={player} size={compact ? 36 : 56} />
+        <Avatar player={player} size={compact ? 44 : 72} />
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ fontSize: compact ? 12 : 14, fontWeight: 700, lineHeight: 1.25, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: fgColor }}>{player.name}</div>
           {/* El portero va anclado: no sale con un toque normal, así que esta

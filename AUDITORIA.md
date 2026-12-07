@@ -115,3 +115,21 @@ paradas y los goles encajados con ese portero en pista. *(Propuesto, no implemen
 - **Datos antiguos.** Los partidos guardados antes de existir las rotaciones calculan el
   balance desde las fotos de los goles, pero sin minutos por parte ni verificación cruzada; el
   informe lo dice.
+
+## 8. Fase 1 (prompt maestro V1.1) — hallazgos parciales, 07-12-2026
+
+Comprobado leyendo código (no ejecutado):
+- Fotos: se guardan como dataURL JPEG (0.85 tras encuadre en `src/App.jsx` ~1904; 0.92 al corregir EXIF ~292). En el informe `avatarImg` (~899) las pinta circulares de 20-42 px con `object-fit:cover`. Con tamaños tan pequeños la nitidez depende del tamaño del recorte guardado: causa NO confirmada (¿original, recorte o render?). Pendiente: medir resolución real de las fotos guardadas.
+- Resumen por partes: ya existe en pantalla (`SummaryModal` ~5334: 1ª parte, 2ª parte, total, con `TeamTotalsStrip`). Pero son tres bloques separados; NO hay tabla única «1ª | 2ª | TOTAL» ni diferencias entre partes, y `TEAM_TOTAL_ITEMS` (~4999) es una lista fija de 12 métricas, no un inventario dinámico.
+- El informe HTML/PDF (`buildMatchReportHtml` ~878-1570) no incluye ese resumen por partes: va de minutos → goles → cronología → presencia → balance → tiros → pérdidas/recuperaciones → fichas.
+- `App.jsx` tiene 6947 líneas; los cálculos de resumen viven en la UI y en el informe por separado (riesgo de cifras distintas, hipótesis por verificar).
+
+Pendiente: auditoría de toma de datos, accesibilidad, prueba real; Fases 2-8 no iniciadas.
+
+**08-12-2026 — Implementado:** tabla «1ª | 2ª | TOTAL» en el informe de partido (`src/resumenPartes.js`, insertada tras la cabecera en `buildMatchReportHtml`). Total = suma de partes, contrastado con `match.players`; avisa si no cuadra; partidos antiguos sin `halves` muestran solo total; prórrogas como columna. 5 pruebas nuevas (79/79 pasan, build OK). **Pendiente de validar:** verlo renderizado con un partido real y exportar el PDF. Faltan: porcentajes derivados (tiros a puerta/total), diferencia 2ª−1ª, versión en `SummaryModal` y en el Excel.
+
+**08-12-2026 (2) — Implementado:** la tabla por partes añade derivados (finalizaciones = goles + a puerta + fuera + palo, igual que `finishesOf`; efectividad = goles/finalizaciones recalculada en cada columna, nunca promediada; balance recuperaciones − pérdidas) y la columna «2ª − 1ª» (en puntos porcentuales para %). Mismo módulo (`src/resumenPartes.js`) alimenta el informe HTML/PDF, el resumen de pantalla (`ResumenPartesTable` en `SummaryModal`) y las hojas de Excel (partido suelto «Por partes y total» e informe global). 83 pruebas (74 antes de empezar, +9). **Comprobado en pantalla:** informe y resumen renderizan. **Sin comprobar:** derivados con un partido real con tiros/pérdidas (los guardados solo tienen goles), PDF abierto y Excel abierto.
+
+**08-12-2026 (3) — Fotos (Fase 2, medición):** las 36 fotos guardadas en la copia de agosto son JPEG 320×320, 14-23 KB. A los tamaños actuales (30-56 px; 20-42 px en el informe) están sobremuestreadas: la resolución NO es la causa del aspecto pobre; lo son el tamaño pequeño y el encuadre manual. Se subió el avatar de `PlayerCard` a 72 px (44 compacto): 320 px aguantan hasta ~100 px CSS en pantallas ×3. Pendiente de ver en pantalla y de decidir retrato vs círculo en el informe (hoy 20-42 px). Las fotos originales no se conservan, solo el recorte.
+
+**08-12-2026 (3) — Informe interactivo (Fase 4), primera versión:** botón «Explorar datos» en el visor del informe (`InformeInteractivo` en `App.jsx`). Filtros de periodo (completo/1ª/2ª/prórrogas) y jugador (tocar fila), filtros activos visibles con «Restablecer», tabla de jugadores con totales o por 40' (no se calcula con <5'), tabla por partes reutilizada, lista de goles filtrada. Lógica en `src/informeFiltros.js` (7 pruebas; 90 en total). Comprobado en pantalla con un partido real (2ª parte + jugador). Bug encontrado y corregido: partidos antiguos identifican al jugador por nombre en las filas y por id en los goles. **No hecho:** filtro por tipo de acción, quinteto, comparar jugadores, gráficos interactivos, intervalos de tiempo; la versión interactiva no se exporta (PDF/Excel siguen siendo el informe estático).
