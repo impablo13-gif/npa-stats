@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { storage, requestPersistence } from "./storage.js";
 import { isPlaceholderRoster, mergeRoster, parseRosterFile } from "./rosterImport.js";
-import { matchEventsCsv } from "./csvPartido.js";
+import { matchEventsCsv, matchEventsRows } from "./csvPartido.js";
 import { matchChecks } from "./checks.js";
 import { describeRecord, moveStat } from "./ultimoRegistro.js";
 import { ZONE_ACTIONS, ZONES_COARSE, ZONES_FINE, ZONE_LABELS, FINE_ROW_NAMES, toCoarseKey, isFineKey, collectZoneEvents, playersOf, filterEvents, countByZone, eventsToCsv } from "./zonas.js";
@@ -610,6 +610,73 @@ async function exportClubDataToExcel(matches, trainings, teamName) {
   }
 
   XLSX.writeFile(wb, `${sanitizeFileName(teamName) || "equipo"}_estadisticas_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+
+/* Informe global de temporada: UN Excel con una hoja de resumen, una de totales por
+   jugador y UNA HOJA POR PARTIDO con todo su contenido apilado en secciones
+   (cabecera, jugadores, partes, goles, faltas, acciones por zona, rotaciones y
+   cronologia de eventos). Pensado para pasarlo tal cual a otra herramienta. */
+const GLOBAL_NUM_COLS = ["Segundos jugados", "Goles", "Asistencias", "Tiros a puerta", "Tiros fuera", "Tiros al palo", "Faltas cometidas", "Faltas recibidas", "Amarillas", "Rojas", "Paradas", "1x1 ganados", "Salidas / cortes", "Saques buenos", "Saques fallados", "Recuperaciones", "Pérdidas"];
+
+function sectionRows(title, rows) {
+  if (!rows.length) return [];
+  const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  return [[title], cols, ...rows.map((r) => cols.map((c) => (r[c] === undefined ? "" : r[c]))), []];
+}
+
+async function exportGlobalReportToExcel(matches, teamName) {
+  if (!matches.length) return;
+  const XLSX = await import("xlsx");
+  const wb = XLSX.utils.book_new();
+  const sorted = [...matches].sort((a, b) => new Date(a.date) - new Date(b.date));
+  const sheet = (aoa, name, fallback) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), uniqueSheetName(wb, name, fallback));
+
+  const summary = sorted.map((m, i) => {
+    const h1 = halfScore(m, 1), h2 = halfScore(m, 2);
+    return {
+      "Nº": i + 1, Fecha: new Date(m.date).toLocaleDateString("es-ES"), Hora: m.startTime || "", Pabellón: m.venue || "",
+      Rival: m.rivalName || "", [teamName || "Equipo"]: m.teamGoals, "Goles rival": m.rivalScore,
+      Resultado: m.teamGoals > m.rivalScore ? "Victoria" : m.teamGoals < m.rivalScore ? "Derrota" : "Empate",
+      "1ª parte": `${h1.favor}-${h1.contra}`, "2ª parte": `${h2.favor}-${h2.contra}`, "Duración parte (min)": m.halfLength,
+    };
+  });
+  sheet(sectionRows("RESUMEN DE TEMPORADA", summary).slice(0, -1), "Resumen temporada", "Resumen");
+
+  const totals = new Map();
+  sorted.forEach((m) => (m.players || []).filter(hasActivity).forEach((p) => {
+    const key = p.id || p.name;
+    const row = playerRow(p);
+    const t = totals.get(key) || { Dorsal: row.Dorsal, Jugador: row.Jugador, Posición: row.Posición, Partidos: 0, ...Object.fromEntries(GLOBAL_NUM_COLS.map((c) => [c, 0])) };
+    t.Partidos += 1;
+    GLOBAL_NUM_COLS.forEach((c) => { t[c] += Number(row[c]) || 0; });
+    totals.set(key, t);
+  }));
+  const playerTotals = [...totals.values()].map((t) => ({ ...t, Minutos: fmtMin(t["Segundos jugados"]) })).sort((a, b) => b["Segundos jugados"] - a["Segundos jugados"]);
+  sheet(sectionRows("TOTALES DE TEMPORADA POR JUGADOR", playerTotals).slice(0, -1), "Jugadores temporada", "Jugadores");
+
+  sorted.forEach((m, idx) => {
+    const h1 = halfScore(m, 1), h2 = halfScore(m, 2);
+    const aoa = [
+      ["PARTIDO"],
+      ["Fecha", new Date(m.date).toLocaleDateString("es-ES")], ["Hora", m.startTime || ""], ["Pabellón", m.venue || ""],
+      ["Equipo", teamName || ""], ["Rival", m.rivalName || ""],
+      ["Goles equipo", m.teamGoals], ["Goles rival", m.rivalScore], ["1ª parte", `${h1.favor}-${h1.contra}`], ["2ª parte", `${h2.favor}-${h2.contra}`],
+      ["Duración parte (min)", m.halfLength], [],
+      ...sectionRows("JUGADORES (TOTAL PARTIDO)", (m.players || []).filter(hasActivity).map(playerRow)),
+      ...sectionRows("JUGADORES POR PARTE", halvesOf(m).flatMap((h) => (h.players || []).filter(hasActivity).map((p) => ({ Parte: h.half, ...playerRow(p) })))),
+      ...sectionRows("GOLES", goalRowsOf(m)),
+      ...sectionRows("FALTAS Y TARJETAS", disciplineRowsOf(m)),
+      ...sectionRows("ACCIONES POR ZONA", zonedRowsOf(m)),
+      ...sectionRows("ROTACIONES", rotationRowsOf(m)),
+      ...sectionRows("CRONOLOGIA DE EVENTOS", matchEventsRows(m, CSV_LABELS).map((r) => ({
+        Parte: halfLabel(r.half), Reloj: typeof r.remaining === "number" ? fmtClock(r.remaining) : "", "Segundo partido": r.t ?? "",
+        Tipo: r.tipo, Equipo: r.equipo, Dorsal: r.dorsal, Jugador: r.jugador, Zona: r.zona, Fase: r.fase, Detalle: r.detalle, "Duración (s)": r.duracion,
+      }))),
+    ];
+    sheet(aoa, `${idx + 1} ${dateLabelOf(m.date)}${m.rivalName ? " " + m.rivalName : ""}`, `Partido ${idx + 1}`);
+  });
+
+  XLSX.writeFile(wb, `${sanitizeFileName(teamName) || "equipo"}_informe_global_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 
 async function exportSingleMatchToExcel(match, teamName) {
@@ -3735,6 +3802,7 @@ export default function App() {
             onGoRoster={() => setView("plantilla")}
             onGoHistory={() => setView("historial")}
             onExport={() => exportClubDataToExcel(savedMatches, savedTrainings, activeTeam.name)}
+            onExportGlobal={() => exportGlobalReportToExcel(savedMatches, activeTeam.name)}
             playerCount={players.length}
             onOpenTeams={() => setTeamManagerOpen(true)}
             teamCount={teams.length}
@@ -3863,6 +3931,7 @@ export default function App() {
             rosterPlayers={players}
             subTab={historySubTab} onSubTabChange={setHistorySubTab}
             onExport={() => exportClubDataToExcel(savedMatches, savedTrainings, activeTeam.name)}
+            onExportGlobal={() => exportGlobalReportToExcel(savedMatches, activeTeam.name)}
             onDeleteMatch={setConfirmDeleteMatch}
             onCreateReport={setReportMetaFor}
             onEditGoal={(match, event) => setEditingSavedGoal({ match, event })}
@@ -5345,7 +5414,7 @@ function UpdateBanner({ onApply }) {
 
 function HomeView({
   team, onPickCrest, onReframeCrest, onRemoveCrest, matches, trainings, onNewMatch, onNewTraining,
-  onGoRoster, onGoHistory, onExport, playerCount, onOpenTeams, teamCount,
+  onGoRoster, onGoHistory, onExport, onExportGlobal, playerCount, onOpenTeams, teamCount,
   canInstall, onInstall, standalone, updateReady, onApplyUpdate, onCheckUpdate, matchInProgress, onResumeMatch, onOpenBackup,
   lastBackupAt, onForceUpdate,
 }) {
@@ -5398,6 +5467,7 @@ function HomeView({
         <HomeTile icon={Shirt} title="Plantilla" desc={`Gestiona jugadores, fotos y dorsales (${playerCount})`} color={T.text} onClick={onGoRoster} />
         <HomeTile icon={Trophy} title="Historial" desc={hasHistory ? `${matches.length} partido${matches.length === 1 ? "" : "s"} · ${trainings.length} entreno${trainings.length === 1 ? "" : "s"}` : "Todavía no hay partidos ni entrenamientos guardados"} color={T.text} onClick={onGoHistory} />
         <HomeTile icon={FileSpreadsheet} title="Exportar a Excel" desc={hasHistory ? "Descarga todas las estadísticas" : "Disponible cuando haya datos guardados"} color={hasHistory ? T.red : T.dim} onClick={hasHistory ? onExport : undefined} disabled={!hasHistory} />
+        <HomeTile icon={FileSpreadsheet} title="Generar informe global" desc={hasHistory ? "Un Excel con toda la temporada y una hoja por partido" : "Disponible cuando haya partidos guardados"} color={matches.length ? T.red : T.dim} onClick={matches.length ? onExportGlobal : undefined} disabled={!matches.length} />
         <HomeTile icon={DatabaseBackup} title="Copia de seguridad" desc="Pasa los datos a otro dispositivo o recupéralos si este se rompe" color={T.text} onClick={onOpenBackup} />
       </div>
 
@@ -5897,7 +5967,7 @@ function RosterEditor({ players, onImport, replaceLocked, onAdd, onRemove, onSav
   );
 }
 
-function HistoryView({ matches, trainings, teamId, teamName, teamCrest, rosterPlayers, subTab, onSubTabChange, onExport, onDeleteMatch, onCreateReport, onEditGoal }) {
+function HistoryView({ matches, trainings, teamId, teamName, teamCrest, rosterPlayers, subTab, onSubTabChange, onExport, onExportGlobal, onDeleteMatch, onCreateReport, onEditGoal }) {
   const [open, setOpen] = useState(null);
   const total = matches.length + trainings.length;
   return (
@@ -5907,7 +5977,10 @@ function HistoryView({ matches, trainings, teamId, teamName, teamCrest, rosterPl
           <History size={14} /> Historial · {total}
         </div>
         {total > 0 && (
-          <button onClick={onExport} style={{ ...ghostBtn, borderColor: T.red, color: T.red }}><FileSpreadsheet size={14} /> Exportar a Excel</button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button onClick={onExport} style={{ ...ghostBtn, borderColor: T.red, color: T.red }}><FileSpreadsheet size={14} /> Exportar a Excel</button>
+            <button onClick={onExportGlobal} disabled={!matches.length} style={{ ...ghostBtn, borderColor: T.red, color: T.red }}><FileSpreadsheet size={14} /> Generar informe global</button>
+          </div>
         )}
       </div>
 
