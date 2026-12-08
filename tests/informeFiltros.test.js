@@ -73,3 +73,40 @@ test("partido antiguo: fila sin id y goles con id se cruzan por nombre", () => {
   };
   assert.equal(filtrarPartido(m, { playerId: "Jugador 3" }).goalEvents.length, 1);
 });
+
+import { compararJugadores } from "../src/informeFiltros.js";
+test("compararJugadores: totales, por 40' y null si faltan jugadores", () => {
+  const filas = [
+    { key: "a", seconds: 600, stats: { goals: 2 }, por40: { goals: 8 } },
+    { key: "b", seconds: 120, stats: { goals: 1 }, por40: null },
+  ];
+  const r = compararJugadores(filas, "a", "b");
+  const g = r.lineas.find((l) => l.k === "goals");
+  assert.deepEqual([g.a, g.b, g.a40, g.b40], [2, 1, 8, null]);
+  assert.equal(r.lineas[0].a, 10);
+  assert.equal(compararJugadores(filas, "a", "zz"), null);
+});
+
+import { serieBarras } from "../src/informeFiltros.js";
+test("serieBarras: ordena, y en por 40' omite a quien no tiene tasa", () => {
+  const filas = [
+    { key: "a", number: 1, name: "A", stats: { goals: 1 }, por40: { goals: 4 } },
+    { key: "b", number: 2, name: "B", stats: { goals: 3 }, por40: null },
+  ];
+  assert.deepEqual(serieBarras(filas, "goals").items.map((i) => i.key), ["b", "a"]);
+  const s = serieBarras(filas, "goals", true);
+  assert.deepEqual([s.items.length, s.max], [1, 4]);
+});
+
+import { quintetosPartido } from "../src/informeFiltros.js";
+test("quinteto: lista por parte y filtra solo los goles de ese quinteto", () => {
+  const q1 = [{ id: "a" }, { id: "b" }], q2 = [{ id: "a" }, { id: "c" }];
+  const m = { goalEvents: [
+    { type: "for", half: 1, onCourt: q1 }, { type: "against", half: 1, onCourt: q1 }, { type: "for", half: 2, onCourt: q2 },
+  ] };
+  const lista = quintetosPartido(m);
+  assert.equal(lista.length, 2);
+  const k = lista.find((q) => q.favor === 1 && q.contra === 1).key;
+  assert.equal(filtrarPartido(m, { quinteto: k }).goalEvents.length, 2);
+  assert.equal(quintetosPartido(m, 2).length, 1);
+});
