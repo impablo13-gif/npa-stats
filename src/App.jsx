@@ -8,6 +8,7 @@ import {
   Swords, ShieldCheck, Send, Ban, TimerReset, FileUp,
 } from "lucide-react";
 import { storage, requestPersistence } from "./storage.js";
+import { aPapelera, restaurar, listarPapelera } from "./papelera.js";
 import { isPlaceholderRoster, mergeRoster, parseRosterFile } from "./rosterImport.js";
 import { matchEventsCsv, matchEventsRows } from "./csvPartido.js";
 import { matchChecks } from "./checks.js";
@@ -2630,9 +2631,9 @@ export default function App() {
   }, []);
 
   const deleteMatch = async (date) => {
-    try { await storage.del(`matches:${activeTeamId}:${date}`); } catch (e) {}
+    const movido = await aPapelera(storage, `matches:${activeTeamId}:${date}`).catch(() => false);
     setConfirmDeleteMatch(null);
-    showToast("Partido borrado");
+    showToast(movido ? "Partido movido a la papelera" : "No se pudo borrar el partido");
     loadHistoryFor(activeTeamId);
   };
 
@@ -4071,6 +4072,7 @@ export default function App() {
             onExport={() => exportClubDataToExcel(savedMatches, savedTrainings, activeTeam.name)}
             onExportGlobal={() => exportGlobalReportToExcel(savedMatches, activeTeam.name)}
             onDeleteMatch={setConfirmDeleteMatch}
+            onRestoreMatch={() => loadHistoryFor(activeTeamId)}
             onCreateReport={setReportMetaFor}
             onEditGoal={(match, event) => setEditingSavedGoal({ match, event })}
           />
@@ -4364,7 +4366,7 @@ export default function App() {
             <div className="oswald" style={{ fontSize: 18, fontWeight: 600, marginBottom: 8 }}>¿Borrar este partido?</div>
             <div style={{ fontSize: 13, color: T.dim, marginBottom: 18 }}>
               {confirmDeleteMatch.rivalName || "Rival"} · {new Date(confirmDeleteMatch.date).toLocaleDateString("es-ES", { day: "2-digit", month: "long", year: "numeric" })}.
-              Se borrará del historial de {activeTeam.name}, junto con sus estadísticas y goles. <strong style={{ color: T.negative }}>No se puede deshacer.</strong>
+              Se borrará del historial de {activeTeam.name}, junto con sus estadísticas y goles. Podrás recuperarlo desde la Papelera, al final de la lista de partidos.
             </div>
             <div style={{ display: "flex", gap: 8 }}>
               <button onClick={() => setConfirmDeleteMatch(null)} style={{ ...ghostBtn, flex: 1, justifyContent: "center" }}>Cancelar</button>
@@ -6147,7 +6149,29 @@ function RosterEditor({ players, onImport, replaceLocked, onAdd, onRemove, onSav
   );
 }
 
-function HistoryView({ matches, trainings, teamId, teamName, teamCrest, rosterPlayers, subTab, onSubTabChange, onExport, onExportGlobal, onDeleteMatch, onCreateReport, onEditGoal }) {
+// `matches` solo sirve para releer la papelera cuando cambia el historial.
+function Papelera({ teamId, matches, onRestored }) {
+  const [items, setItems] = useState([]);
+  useEffect(() => {
+    let vivo = true;
+    listarPapelera(storage, teamId).then((x) => vivo && setItems(x));
+    return () => { vivo = false; };
+  }, [teamId, matches]);
+  if (!items.length) return null;
+  return (
+    <details style={{ marginTop: 16, fontSize: 13, color: T.dim }}>
+      <summary style={{ cursor: "pointer" }}>Papelera ({items.length})</summary>
+      {items.map(({ key, match }) => (
+        <div key={key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: `1px solid ${T.line}` }}>
+          <span>{match.rivalName || "Rival"} · {new Date(match.date).toLocaleDateString("es-ES", { day: "2-digit", month: "long", year: "numeric" })}</span>
+          <button style={ghostBtn} onClick={async () => { await restaurar(storage, key); onRestored(); }}>Restaurar</button>
+        </div>
+      ))}
+    </details>
+  );
+}
+
+function HistoryView({ matches, trainings, teamId, teamName, teamCrest, rosterPlayers, subTab, onSubTabChange, onExport, onExportGlobal, onDeleteMatch, onRestoreMatch, onCreateReport, onEditGoal }) {
   const [open, setOpen] = useState(null);
   const total = matches.length + trainings.length;
   return (
@@ -6191,6 +6215,8 @@ function HistoryView({ matches, trainings, teamId, teamName, teamCrest, rosterPl
           </div>
         )
       )}
+
+      {subTab === "partidos" && <Papelera teamId={teamId} matches={matches} onRestored={onRestoreMatch} />}
 
       {subTab === "entrenamientos" && (
         !trainings.length ? (
